@@ -2,6 +2,7 @@
 
 # dependencies
 /node_modules
+.pnpm-store/
 /.pnp
 .pnp.*
 .yarn/*
@@ -18,7 +19,7 @@
 /out/
 
 # production
-/build
+/build/
 
 # misc
 .DS_Store
@@ -31,7 +32,12 @@ yarn-error.log*
 .pnpm-debug.log*
 
 # env files (can opt-in for committing if needed)
+# local env files
 .env*
+.env*.local
+.env
+!.env.example
+
 
 # vercel
 .vercel
@@ -39,3 +45,19 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+
+# Testing
+coverage/
+
+# OS
+.DS_Store
+*.pem
+
+
+# Local reference files
+*.numbers
+/body rotational posture.jpeg
+
+# Local editor settings
+.vscode/

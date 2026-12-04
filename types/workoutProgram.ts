@@ -296,11 +296,11 @@ export type WorkoutProgramResponse = {
 };
 
 export type WorkoutPlanCreateRequest = {
-  name: string | null;
+  name?: string | null;
   description?: string | null;
   week_id: string;
 };
 export type WorkoutPlanUpdateRequest = {
-  name: string | null;
+  name?: string | null;
   description?: string | null;
 };

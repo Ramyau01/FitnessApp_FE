@@ -19,7 +19,15 @@ import {
 import { ScrollableLayout } from "@/features/dashboard/exercise/workout_program/ScrollableWeekTabs";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WorkoutPlanCarousel } from "@/features/dashboard/exercise/workout_program/WeekPlanCarousel";
+import WeekPlan from "@/features/dashboard/exercise/workout_program/WeekPlan";
+import { set } from "zod";
 // "/trainer/[userid]/clients/[id]/program"
+
+type UpdatePlanVariables = {
+  plan_id: string;
+  payload: WorkoutPlanUpdateRequest;
+};
+
 export function WorkoutProgramLayout() {
   const router = useRouter();
   const { getToken, isLoaded } = useAuth();
@@ -32,7 +40,7 @@ export function WorkoutProgramLayout() {
   const queryClient = useQueryClient();
   const programQueryKey = ["workout-program", trainerId, clientId] as const;
   const [selectedWeekId, setSelectedWeekId] = useState<string | null>(null);
-  // const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
+  const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
   const {
     data: workoutProgram,
     isLoading: isLoadingProgram,
@@ -59,9 +67,14 @@ export function WorkoutProgramLayout() {
   });
   const weeks = workoutProgram?.weeks ?? [];
   // Determine the active week ID based on the selected week or default to the first week
-  const activeId =
+  const activeWeekId =
     weeks.find((week) => week.id === selectedWeekId)?.id ?? weeks[0]?.id ?? "";
-
+  // Find the active week object based on the activeWeekId
+  const activeWeek = weeks.find((week) => week.id === activeWeekId);
+  const selectedPlan =
+    activeWeek?.plans.find((plan) => plan.id === selectedPlanId) ??
+    activeWeek?.plans[0];
+  const activePlanId = selectedPlan?.id ?? null;
   //  Add Week Mutation
   const addWeekMutation = useMutation({
     mutationFn: async (payload: WorkoutWeekCreate) => {
@@ -118,6 +131,24 @@ export function WorkoutProgramLayout() {
       ]);
     },
   });
+  // Update Plan Mutation
+  const updatePlanMutation = useMutation({
+    mutationFn: async ({ plan_id, payload }: UpdatePlanVariables) => {
+      const token = await getToken();
+      if (!token) {
+        throw new Error("Authentication token not available");
+      }
+      return await trainerAPI.patchWorkoutPlan(
+        clientId,
+        plan_id,
+        payload,
+        token
+      );
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: programQueryKey });
+    },
+  });
   const addPlanMutation = useMutation({
     mutationFn: async (payload: WorkoutPlanCreateRequest) => {
       const token = await getToken();
@@ -126,17 +157,90 @@ export function WorkoutProgramLayout() {
       }
       return await trainerAPI.addWorkoutPlan(clientId, payload, token);
     },
-    onSuccess: async () => {
+    onSuccess: async (newPlan) => {
       await queryClient.invalidateQueries({ queryKey: programQueryKey });
+      setSelectedPlanId(newPlan.id); // Set the newly added plan as the active plan
     },
   });
+  const deletePlanMutation = useMutation({
+    mutationFn: async (plan_id: string) => {
+      const token = await getToken();
+
+      if (!token) {
+        throw new Error("No auth token available");
+      }
+
+      await trainerAPI.deleteWorkoutPlan(clientId, plan_id, token);
+    },
+
+    // deleted_plan_id is the same plan_id that was passed to the mutationFn, but we can use it here to update the cache without needing to refetch
+    onSuccess: async (_, deleted_plan_id: string) => {
+      // Get the cached program data to determine if the deleted plan was the active plan
+      const cachedProgram =
+        queryClient.getQueryData<WorkoutProgramResponse>(programQueryKey);
+      const cachedWeeks = cachedProgram?.weeks ?? [];
+      // cached plans are the plans in the cached weeks, we can use this to determine if the deleted plan was the active plan
+      const cachedPlans = cachedWeeks.some(
+        (plan) => plan.id === deleted_plan_id
+      ); // Check if the deleted plan exists in the cached week
+      // find the affected week that contains the deleted plan, so we can set the active plan to a plan in that week if the deleted plan was the active plan
+      const affectedWeek = cachedWeeks.find((week) =>
+        week.plans.some((plan) => plan.id === deleted_plan_id)
+      );
+      if (affectedWeek && affectedWeek.id === activeWeekId) {
+        const cachedPlans = affectedWeek.plans;
+        setSelectedPlanId((currentId) => {
+          const currentActivePlanId =
+            cachedPlans.find((plan) => plan.id === currentId)?.id ??
+            cachedPlans[0]?.id ??
+            null;
+          // If the deleted plan was not the active plan, keep the current active plan
+          if (currentActivePlanId !== deleted_plan_id) {
+            return currentId; // Keep the current active plan if it's not the deleted one
+          }
+          const deletedIndex = cachedPlans.findIndex(
+            (plan) => plan.id === deleted_plan_id
+          );
+          const remainingPlans = cachedPlans.filter(
+            (plan) => plan.id !== deleted_plan_id
+          );
+          return remainingPlans[Math.max(0, deletedIndex - 1)]?.id ?? null;
+        });
+      }
+
+      // Deleting a plan can also delete its sections, drafts and published snapshots.
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: programQueryKey,
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["workout-drafts", clientId],
+        }),
+      ]);
+    },
+  });
+
   // disable the add and delete buttons while a mutation is pending
   const isWeekMutationPending =
     addWeekMutation.isPending || deleteWeekMutation.isPending;
-  const isPlanMutationPending = addPlanMutation.isPending;
+  const isPlanMutationPending =
+    addPlanMutation.isPending ||
+    updatePlanMutation.isPending ||
+    deletePlanMutation.isPending;
 
-  async function handleAddPlan(payload: WorkoutPlanCreateRequest) {
+  async function handleAddPlan(
+    payload: WorkoutPlanCreateRequest
+  ): Promise<WorkoutPlanResponse> {
     return await addPlanMutation.mutateAsync(payload);
+  }
+  async function handleUpdatePlan(
+    plan_id: string,
+    payload: WorkoutPlanUpdateRequest
+  ): Promise<WorkoutPlanResponse> {
+    return await updatePlanMutation.mutateAsync({ plan_id, payload });
+  }
+  async function handleDeletePlan(plan_id: string): Promise<void> {
+    return await deletePlanMutation.mutateAsync(plan_id);
   }
 
   // If no week is selected, default to the first week
@@ -210,11 +314,14 @@ export function WorkoutProgramLayout() {
   if (weeks.length === 0) {
     return <div>No workout weeks available.</div>;
   }
+  console.log("Active Week ID:", activeWeekId);
+  console.log("Active Plan ID:", activePlanId);
+  console.log("Selected Plan ID:", selectedPlanId);
   return (
     <div className="flex flex-col gap-2  bg-accent/10 p-2 md:p-4 md:border-0 md:rounded-xl border border-border">
       <Tabs
         className="w-full "
-        value={activeId}
+        value={activeWeekId}
         onValueChange={setSelectedWeekId}
       >
         <ScrollableLayout
@@ -229,22 +336,40 @@ export function WorkoutProgramLayout() {
             <WorkoutPlanCarousel
               plans={week.plans}
               weekId={week.id}
+              selectedPlanId={activePlanId}
+              onSelectPlan={setSelectedPlanId}
               isPlanMutationPending={isPlanMutationPending}
               onAddPlan={handleAddPlan}
-              onOpenBuilder={(section_key) => handleCreateNewPlan(section_key)}
-              section_drafts={drafts}
-              onDeleteDraft={handleDeleteDraft}
-              base={base}
+              // onOpenBuilder={(section_key) => handleCreateNewPlan(section_key)}
+              // section_drafts={drafts}
+              // onDeleteDraft={handleDeleteDraft}
+              // base={base}
             ></WorkoutPlanCarousel>
           </TabsContent>
         ))}
       </Tabs>
 
-      <div className="flex flex-col gap-2  bg-accent/10 p-2 md:p-4 md:border-0 rounded-xl">
+      {selectedPlan && (
+        <WeekPlan
+          key={selectedPlan.id}
+          plan={selectedPlan}
+          sections={{}}
+          onUpdatePlan={handleUpdatePlan}
+          isPlanMutationPending={isPlanMutationPending}
+          onDeletePlan={handleDeletePlan}
+          onOpenBuilder={(planId, sectionKey) => {
+            console.log("Open builder:", planId, sectionKey);
+          }}
+          onDeleteSection={(planId, sectionKey) => {
+            console.log("Delete section:", planId, sectionKey);
+          }}
+        />
+      )}
+      {/* <div className="flex flex-col gap-2  bg-accent/10 p-2 md:p-4 md:border-0 rounded-xl">
         <div className="flex justify-between">
-          <p className="text-sm sm:text-base font-extrabold ">Warmup</p>
-          {/* Open New Workout Builder */}
-          <Button
+          <p className="text-sm sm:text-base font-extrabold ">Warmup</p> */}
+      {/* Open New Workout Builder */}
+      {/* <Button
             className="text-xs sm:text-base "
             onClick={() => handleCreateNewPlan("warmup")}
           >
@@ -253,9 +378,10 @@ export function WorkoutProgramLayout() {
             </span>
             <span className="text-primary-content">Add Warmup Exercises</span>
           </Button>
-        </div>
-        {/* Display the list of workout drafts and workout plans */}
-        <PlanSection
+        </div> */}
+      {/* Display the list of workout drafts and workout plans */}
+
+      {/* <PlanSection
           title="Workout Plans"
           count={drafts.length}
           emptyMessage="No workout plans yet. Create one to get started."
@@ -286,8 +412,8 @@ export function WorkoutProgramLayout() {
               onDelete={() => handleDeleteDraft(id)}
             />
           ))}
-        </PlanSection>
-      </div>
+        </PlanSection> */}
+      {/* </div> */}
     </div>
   );
 }
